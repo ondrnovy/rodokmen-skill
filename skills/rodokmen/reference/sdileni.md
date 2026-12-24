@@ -92,6 +92,9 @@ Ve stejné chvíli jako uložení do gitu po větším kroku:
    matka: Magdalena`, u sňatku ženich, nevěsta a jejich rodiče, u úmrtí zemřelý), `ostatni` (kmotři, svědci, kněz,
    věk, příčina smrti, strana) a `jistota` (vysoká / střední / nízká) – **jen z `_orig` a `_shrnuti`**, nejisté místo
    `[?]`, bez ztotožnění osob a závěrů rodokmenu. Zápisy bez přepisu tam nejsou.
+   Do `text` opiš ze snímku celý zápis doslovně (původní pravopis, nerozvinuté zkratky, `[?]`, `…`) a konec každého
+   řádku zápisu označ `|`. Index ho u čtení modelem vyžaduje (docs/FORMAT.md); bez něj zápis neodejde. `orig` s
+   popisky sloupců nestačí, konce řádků z něj poznat nejdou.
 2. `SDILENI_MODEL=<id modelu>/<effort> python3 -I tools/sdileni.py odeslat` (např. `claude-opus-5-5/high`; index chce
    vědět, čím se četlo). S přihlášeným `gh` nástroj založí fork, přidá body do mapy a zápisy do indexu (jen nové řádky,
    kontrolu indexu spustí sám) a otevře dva pull requesty; bez něj pošle totéž jedním požadavkem sběrné schránce

@@ -598,12 +598,13 @@ def navrh():
             k = kniha_z_url((svazky().get(z["svazek"]) or {}).get("url"))
             cislo, poznamka = cislo_snimku(z["snimek"])
             f.write(json.dumps({"klic": z["klic"], "archiv": k[1], "kniha": id_indexu(k), "snimek": cislo, "typ": z.get("druh"),
-                                "datum": "", "obec": "", "osoby": "", "ostatni": poznamka, "jistota": "",
+                                "datum": "", "obec": "", "osoby": "", "ostatni": poznamka, "jistota": "", "text": "",
                                 "_shrnuti": z.get("shrnuti"), "_orig": prepisy[z["klic"]].get("orig"), "_datum": z.get("datum")},
                                ensure_ascii=False) + "\n")
     print(f"pracovni/sdileni/zapisy.jsonl: {len(zapisy)} zápisů. Doplň u každého datum (ISO), obec (ves a číslo domu), "
           f"osoby (role: jméno, …), ostatni (kmotři, svědci, kněz, věk, příčina), jistota (vysoká/střední/nízká) – jen z "
-          f"_orig a _shrnuti, nejisté místo [?], žádné závěry rodokmenu (kdo je kdo). Body ({len(body)}) jsou hotové.")
+          f"_orig a _shrnuti, nejisté místo [?], žádné závěry rodokmenu (kdo je kdo). Do text opiš ze snímku celý zápis "
+          f"doslovně, konec každého řádku zápisu „|“ (bez něj index zápis nepřijme). Body ({len(body)}) jsou hotové.")
     return 0
 
 
@@ -646,6 +647,13 @@ def pr(d, vetev, login, repo, titulek, telo, soubory):
     return gh("pr", "create", "--repo", repo, "--base", "main", "--head", f"{login}:{vetev}", "--title", titulek, "--body", telo, cwd=d)
 
 
+def signatura(s, k):
+    """Signatura knihy pro mapu; ARON ji má až za názvem sbírky („Sbírka matrik …, sign.: 4-9 (poř.č. …)“)."""
+    nazev = s.get("svazek") or k[2]
+    m = re.search(r"sign\.:?\s*([^\s,(]+)", nazev)
+    return (m.group(1) if m else nazev.split(",")[0].strip())[:120]
+
+
 def odeslat_mapu(body, klic):
     sv = svazky()
     d, vetev, login = klon(REPO_MAPA)
@@ -659,7 +667,7 @@ def odeslat_mapu(body, klic):
         if os.path.exists(path):
             vol = json.load(open(path, encoding="utf-8"))
         else:
-            podpis = (s.get("svazek") or k[2]).split(",")[0].strip()
+            podpis = signatura(s, k)
             vol = {"schema": 1, "archive": k[0], "portal": PORTAL_MAPY[k[0]],
                    "portal_id": k[2], "url": s.get("url"), "signature": podpis,
                    "parish": re.sub(r"\s+\d+\w*$", "", podpis) or podpis, "records": {}, "points": [],
@@ -704,6 +712,12 @@ def pripravene_zapisy(n):
     if chybi:   # nedoplněné zůstanou v souboru na příště, odejdou jen hotové
         print(f"Nedoplněné (datum/osoby/jistota), zatím se neposílají: {len(chybi)} ({', '.join(chybi[:5])}…)")
         zapisy = [z for z in zapisy if z["klic"] not in set(chybi)]
+    for z in zapisy:
+        z["text"] = re.sub(r"[\t\r\n]+", " ", z.get("text") or "").strip()
+    bez = [z["klic"] for z in zapisy if "|" not in z["text"] or len(z["text"]) > 4000]
+    if bez:   # index u čtení modelem chce doslovný opis s konci řádků (docs/FORMAT.md), jinak PR neprojde kontrolou
+        print(f"Bez doslovného opisu (text s „|“, nejvýš 4000 znaků), zatím se neposílají: {len(bez)} ({', '.join(bez[:5])}…)")
+        zapisy = [z for z in zapisy if z["klic"] not in set(bez)]
     model = os.environ.get("SDILENI_MODEL", "")   # např. claude-opus-5-5/high – index ho vyžaduje (README indexu, Kdo četl)
     if not re.match(r"^[a-z][a-z0-9.-]+/[a-z0-9]+$", model):
         sys.exit("Nastav SDILENI_MODEL=<id modelu>/<effort> (např. claude-opus-5-5/high) – index chce, čím se četlo.")
@@ -725,7 +739,7 @@ def stejne_cteni(radek, zapis, cetl):
 def odeslat_index(n):
     zapisy, cetl, model = pripravene_zapisy(n)
     d, vetev, login = klon(REPO_INDEX)
-    hlav = ["snimek", "datum", "typ", "obec", "osoby", "ostatni", "jistota", "cetl", "odkaz"]
+    hlav = ["snimek", "datum", "typ", "obec", "osoby", "ostatni", "jistota", "cetl", "odkaz", "text"]
     sv = {kniha_z_url(s.get("url")): s for s in svazky().values() if kniha_z_url(s.get("url"))}
     zmenene = set()
     for z in zapisy:
@@ -745,10 +759,19 @@ def odeslat_index(n):
         if not nova and any(stejne_cteni(r.rstrip("\n").split("\t"), [z["snimek"], z["datum"], z["typ"]], cetl)
                             for r in open(tsv, encoding="utf-8")):
             continue   # tentýž zápis od téhož čtenáře už v indexu je; čtení někoho jiného nebo jiným modelem se přidá vedle
+        sloupce = hlav
+        if not nova:   # soubor může mít hlavičku bez text nebo jiné pořadí sloupců
+            radky = open(tsv, encoding="utf-8").read().split("\n")
+            sloupce = radky[0].rstrip("\r").split("\t")
+            if "text" not in sloupce:
+                sloupce = sloupce + ["text"]
+                radky[0] = "\t".join(sloupce)
+                open(tsv, "w", encoding="utf-8", newline="").write("\n".join(radky))
         with open(tsv, "a", encoding="utf-8", newline="") as f:
             if nova:
                 f.write("\t".join(hlav) + "\n")
-            vals = [z["snimek"], z["datum"], z["typ"], z["obec"], z["osoby"], z["ostatni"], z["jistota"], cetl, ""]
+            hodnoty = {**{k: z.get(k) for k in ("snimek", "datum", "typ", "obec", "osoby", "ostatni", "jistota", "text")}, "cetl": cetl}
+            vals = [hodnoty.get(k) for k in sloupce]
             f.write("\t".join(re.sub(r"[\t\r\n]+", " ", v or "") for v in vals) + "\n")
         zmenene.add(os.path.relpath(tsv, d))
     if os.path.exists(os.path.join(d, "tools", "kontrola.py")):
@@ -772,7 +795,7 @@ def ma_github():
 
 
 SCHRANKA_LIMITY = {"body": 500, "zapisy": 200, "bajtu": 240 * 1024, "knih": 15}
-# schránka: 500 bodů, 200 zápisů, 256 kB; každá kniha je pro ni pár dotazů na GitHub, víc než ~20 knih najednou skončí chybou 500
+# schránka: 500 bodů, 200 zápisů, 256 kB; nejvýš 15 knih, mapa a index dohromady (jinak chyba 413)
 
 
 def klic_prispevatele():
@@ -797,7 +820,7 @@ def odeslat_schrankou(n, body, klic, se_zapisy):
         if not k or not k[0]:
             continue
         p = {x: b[x] for x in ("scan", "type", "year", "year_to", "months", "page", "place", "letters", "note") if b.get(x) not in (None, "")}
-        p.update(archive=k[0], portal_id=k[2], signature=(s.get("svazek") or k[2]).split(",")[0].strip()[:120], url=s.get("url"))
+        p.update(archive=k[0], portal_id=k[2], signature=signatura(s, k), url=s.get("url"))
         if str(s.get("snimku", "")).isdigit():
             p["scans"] = int(s["snimku"])
         if rozsahy := rozsah_svazku(s):
@@ -808,7 +831,7 @@ def odeslat_schrankou(n, body, klic, se_zapisy):
         nazvy = {kniha_z_url(s.get("url")): s for s in sv.values() if kniha_z_url(s.get("url"))}
         for z in zapisy:
             s = next((v for k, v in nazvy.items() if k[1] == z["archiv"] and id_indexu(k) == z["kniha"]), {})
-            polozky.append(("zapisy", z["klic"], {**{k: z[k] for k in ("archiv", "kniha", "snimek", "datum", "typ", "obec", "osoby", "ostatni", "jistota")},
+            polozky.append(("zapisy", z["klic"], {**{k: z[k] for k in ("archiv", "kniha", "snimek", "datum", "typ", "obec", "osoby", "ostatni", "jistota", "text")},
                                                    "cetl": cetl, "nazev": (s.get("svazek") or "")[:200], "url": s.get("url", "")}))
     poslane = {"body": [], "zapisy": []}
     zaklad = {"nastroj": "rodokmen/sdileni.py", "klic": klic_prispevatele()}
@@ -817,7 +840,7 @@ def odeslat_schrankou(n, body, klic, se_zapisy):
         for pol in list(polozky):
             druh, _, p = pol
             kniha_ = (p.get("archive") or p.get("archiv"), p.get("portal_id") or p.get("kniha"))
-            if len(data[druh]) >= SCHRANKA_LIMITY[druh] or                     (kniha_ not in knihy[druh] and len(knihy[druh]) >= SCHRANKA_LIMITY["knih"]):
+            if len(data[druh]) >= SCHRANKA_LIMITY[druh] or                     (kniha_ not in knihy[druh] and sum(map(len, knihy.values())) >= SCHRANKA_LIMITY["knih"]):
                 continue
             knihy[druh].add(kniha_)
             data[druh].append(p)
@@ -881,9 +904,15 @@ def odeslat(co=None):
         n["odeslano"]["body"] += odeslat_mapu(body, klic)
         uloz_nastaveni(n)
     if co in (None, "index") and os.path.exists(os.path.join(NAVRH, "zapisy.jsonl")):
-        n["odeslano"]["zapisy"] += odeslat_index(n)
+        odeslane = odeslat_index(n)
+        n["odeslano"]["zapisy"] += odeslane
         uloz_nastaveni(n)
-        os.remove(os.path.join(NAVRH, "zapisy.jsonl"))
+        path = os.path.join(NAVRH, "zapisy.jsonl")   # nedoplněné zůstanou na příště
+        zbyva = [l for l in open(path, encoding="utf-8") if l.strip() and json.loads(l)["klic"] not in set(odeslane)]
+        if zbyva:
+            open(path, "w", encoding="utf-8").writelines(zbyva)
+        else:
+            os.remove(path)
     if co is None and os.path.exists(FRONTA):
         os.remove(FRONTA)
     return 0

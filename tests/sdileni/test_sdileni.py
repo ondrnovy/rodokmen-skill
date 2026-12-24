@@ -112,5 +112,36 @@ ok(not sdileni.stejne_cteni(r, ["74", "1918-01-17", "Z"], "claude-sonnet-5-5/hig
 ok(not sdileni.stejne_cteni(r, ["74", "1918-01-17", "Z"], "claude-opus-5-5/high 2026-11-16 (Petr)"), "jiný čtenář = druhé čtení")
 ok(not sdileni.stejne_cteni(r, ["75", "1918-01-17", "Z"], "claude-opus-5-5/high 2026-11-11 (Ondra)"), "jiný snímek")
 
+# doslovný opis: bez "|" zápis do indexu neodejde
+os.makedirs(sdileni.NAVRH, exist_ok=True)
+zaklad = {"datum": "1800-01-01", "osoby": "dítě: A", "jistota": "vysoká"}
+with open(os.path.join(sdileni.NAVRH, "zapisy.jsonl"), "w", encoding="utf-8") as f:
+    for klic_, text in (("s_textem", "1. | Anna|"), ("bez_textu", ""), ("bez_radku", "1. Anna")):
+        f.write(json.dumps({**zaklad, "klic": klic_, "text": text}, ensure_ascii=False) + "\n")
+os.environ["SDILENI_MODEL"] = "claude-opus-5-5/high"
+ok([z["klic"] for z in sdileni.pripravene_zapisy({})[0]] == ["s_textem"], "zápis bez textu nebo bez | se neposílá")
+
+# signatura knihy pro mapu
+ok(sdileni.signatura({"svazek": "Sbírka matrik Východočeského kraje, sign.: 4-9 (poř.č. 123), 1784-1820"}, ("vca", "aron", "x")) == "4-9",
+   "signatura ARON")
+ok(sdileni.signatura({"svazek": "Kralovice 10, N 1784-1820"}, ("soa-plzen", "portafontium", "x")) == "Kralovice 10", "signatura jinde")
+ok(sdileni.signatura({}, ("mza-brno", "mza", "10034")) == "10034", "bez názvu číslo knihy")
+
+# schránka bere nejvýš 15 knih v dávce, mapa a index dohromady
+json.dump({f"k{i}": {"url": f"https://www.mza.cz/actapublica/matrika/detail/{100 + i}", "svazek": f"Kniha {i}"} for i in range(22)},
+          open("data/svazky.json", "w", encoding="utf-8"), ensure_ascii=False)
+with open(os.path.join(sdileni.NAVRH, "zapisy.jsonl"), "w", encoding="utf-8") as f:
+    for i in range(12, 22):
+        f.write(json.dumps({**zaklad, "klic": f"z{i}", "archiv": "mza", "kniha": str(100 + i), "snimek": 1, "typ": "N", "obec": "",
+                            "ostatni": "", "text": "Anna|"}, ensure_ascii=False) + "\n")
+os.environ["SDILENI_NANECISTO"] = "1"
+with contextlib.redirect_stdout(io.StringIO()):
+    sdileni.odeslat_schrankou({}, [{"svazek": f"k{i}", "scan": 1, "type": "N", "year": 1800} for i in range(12)], lambda b: b["svazek"], True)
+del os.environ["SDILENI_NANECISTO"]
+davky = [json.load(open(os.path.join(sdileni.NAVRH, x), encoding="utf-8")) for x in os.listdir(sdileni.NAVRH) if x.startswith("davka_")]
+knih = [len({b["portal_id"] for b in d["body"]}) + len({z["kniha"] for z in d["zapisy"]}) for d in davky]
+ok(sum(len(d["body"]) for d in davky) == 12 and sum(len(d["zapisy"]) for d in davky) == 10 and max(knih, default=99) <= 15,
+   f"nejvýš 15 knih v dávce, nic se neztratí: {knih}")
+
 print("\n".join(chyby) or "sdileni: vše v pořádku")
 sys.exit(1 if chyby else 0)
